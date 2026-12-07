@@ -1552,7 +1552,7 @@ const mbar=(id,extra='')=>`<div class="mbar"><div class="mbox" id="${id}" data-m
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.classList&&e.target.classList.contains('mbox')){e.preventDefault();e.target.click()}});
 const nameSay=r=>((r&&r.s)||(r&&r.n)||'').toLowerCase();
 /* ---- helpers ---- */
-const getAll=()=>store.get('roster',[]).map(x=>typeof x==='string'?{n:x,p:''}:x).filter(r=>r&&r.n);
+const getAll=()=>store.get('roster',[]).map(x=>typeof x==='string'?{n:x,p:''}:x).filter(r=>r&&r.n).map(r=>r.p!=null&&(typeof r.p!=='string'||/["<>`]/.test(r.p))?Object.assign({},r,{p:''}):r);
 const getRoster=()=>getAll().filter(r=>!r.t);
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pic=(k,alt)=>`<img src="${IMG[k]}" alt="${alt||''}">`;
@@ -4009,12 +4009,19 @@ $('#bsave').onclick=async()=>{rtn.keep();const txt=bkBuild();const d=new Date(),
  catch(e){if(e&&e.code==='declined'){bmsg('Save cancelled.')}else{$('#btext').value=txt;$('#btext').select();bmsg('This view cannot save files. The backup text is in the box. Copy it into a Notepad or TextEdit file and save it.')}}};
 $('#bcopy').onclick=async()=>{rtn.keep();const txt=bkBuild();$('#btext').value=txt;$('#btext').select();try{await navigator.clipboard.writeText(txt);bmsg('Copied. Paste it into a text file and save it.')}catch(e){bmsg('Select the text in the box and copy it.')}};
 let bArm=0;
+/* A backup file is untrusted: it may have been edited or passed between teachers. Picture fields are placed into src="..." without escaping,
+   so any picture value that could break out of the attribute is blanked before it is stored. Real pictures (base64 or encodeURIComponent data URLs) never contain these characters. */
+const BK_PIC=/^(p|pic|photo|sym|src|ink|img|im|iw|url|cover|thumb)$/i,bkBad=v=>typeof v==='string'&&/["<>`]/.test(v);
+function bkClean(v,k,n){if(Array.isArray(v))return v.map(x=>bkClean(x,k,n));
+ if(v&&typeof v==='object'){const o={};Object.keys(v).forEach(kk=>{o[kk]=bkClean(v[kk],kk,n)});return o}
+ if(BK_PIC.test(k)&&bkBad(v)){n.c++;return ''}return v}
+function bkCleanVal(k,raw,n){let v;try{v=JSON.parse(raw)}catch(e){return bkBad(raw)?(n.c++,null):raw}return JSON.stringify(bkClean(v,/^pcwcov_/.test(k)?'p':'',n))}
 function bkRestore(txt){let j;try{j=JSON.parse(txt)}catch(e){bmsg('That is not a Circle Time backup.');return}
  if(!j||j.app!=='circle-time-board'||!j.data){bmsg('That is not a Circle Time backup.');return}
  if(!bArm){bArm=1;bmsg('This replaces everything on this device. Tap the same restore button again to continue.');setTimeout(()=>{bArm=0},8000);return}
- bArm=0;try{const rm=[];for(let i=0;i<window.__LS.length;i++){const k=window.__LS.key(i);if(k&&k.startsWith('bx_'))rm.push(k)}rm.forEach(k=>window.__LS.removeItem(k));
-  Object.keys(j.data).forEach(k=>{if(typeof j.data[k]==='string')window.__LS.setItem('bx_'+k,j.data[k])})}catch(e){bmsg('Could not write to this browser.');return}
- bmsg('Restored. Reloading.');try{setTimeout(()=>location.reload(),400)}catch(e){bmsg('Restored. Close this page and open it again.')}}
+ bArm=0;const bad={c:0};try{const rm=[];for(let i=0;i<window.__LS.length;i++){const k=window.__LS.key(i);if(k&&k.startsWith('bx_'))rm.push(k)}rm.forEach(k=>window.__LS.removeItem(k));
+  Object.keys(j.data).forEach(k=>{if(typeof j.data[k]!=='string')return;const v=bkCleanVal(k,j.data[k],bad);if(v!=null)window.__LS.setItem('bx_'+k,v)})}catch(e){bmsg('Could not write to this browser.');return}
+ bmsg(bad.c?'Restored. '+bad.c+' picture'+(bad.c===1?' was':'s were')+' not valid and left out. Reloading.':'Restored. Reloading.');try{setTimeout(()=>location.reload(),bad.c?2500:400)}catch(e){bmsg('Restored. Close this page and open it again.')}}
 $('#bload').onclick=()=>{$('#bfile').click()};
 $('#bfile').onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{$('#btext').value=rd.result;bArm=0;bkRestore(rd.result)};rd.readAsText(f);e.target.value=''};
 $('#bpaste').onclick=()=>bkRestore($('#btext').value.trim());
@@ -4922,7 +4929,7 @@ function lib(){if(libP)return libP;libP=new Promise((res,rej)=>{try{
  const w=document.getElementById('ownpdfworker');window.pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(new Blob([w.textContent],{type:'text/javascript'}));res()}catch(e){libP=null;rej(e)}});return libP}
 const canvas=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
 /* PDF reader: each page becomes a picture, with its text */
-async function pdfReader(buf){await lib();const doc=await pdfjsLib.getDocument({data:buf}).promise;const n=Math.min(doc.numPages,MAXP);
+async function pdfReader(buf){await lib();const doc=await pdfjsLib.getDocument({data:buf,isEvalSupported:false}).promise;/* CVE-2024-4367 mitigation for PDF.js 3.11.174 */const n=Math.min(doc.numPages,MAXP);
  const draw=async(i,w)=>{const pg=await doc.getPage(i+1),v0=pg.getViewport({scale:1}),sc=w/v0.width,v=pg.getViewport({scale:sc}),c=canvas(Math.round(v.width),Math.round(v.height)),cx=c.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,c.width,c.height);await pg.render({canvasContext:cx,viewport:v}).promise;return c};
  return {n,total:doc.numPages,thumb:async i=>(await draw(i,170)).toDataURL('image/jpeg',.7),
   full:async i=>{const c=await draw(i,1100);let tx='';try{const t=await (await doc.getPage(i+1)).getTextContent();tx=t.items.map(x=>x.str).join(' ').replace(/\s+/g,' ').trim().slice(0,400)}catch(e){}return {im:c.toDataURL('image/jpeg',.82),tx}}}}
